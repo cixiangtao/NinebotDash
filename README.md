@@ -154,6 +154,10 @@ flowchart LR
 
 NinebotDash 已在 iOS / Android 双端内置独立的 **「仪表主题画廊」**（支持按 `官方 / 社区` 分类浏览、在线切换实车功率 / 仅手机测速 / 高德导航及多尺寸屏幕预览、查看完整简介与适配品牌/尺寸标签，并展示创作者署名与 GitHub 主页）。
 
+| 社区主题 | 预览 | 简介 | 作者 |
+| :--- | :---: | :--- | :--- |
+| **像素街机**<br>`arcadepixel` | <img src="assets/community/arcadepixel/preview.jpg" alt="像素街机的落日赛道和机械里程窗" width="220" /> | 落日赛道上显示点阵车速，双向灯带显示驱动与回收。仅用手机测速时，灯带随加减速变化。 | NineUp |
+
 欢迎开发者与设计爱好者通过 GitHub PR 为 NinebotDash 创作自定义仪表盘！审核合并后将随下一个正式版双端同步发布：
 
 - **开发与投稿全流程**：👉 **[社区主题开发与投稿指南（CONTRIBUTING_THEMES.md）](docs/CONTRIBUTING_THEMES.md)**
