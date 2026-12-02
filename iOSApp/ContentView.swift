@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
+// Modified by cixiangtao on 2026-12-02 for the iOS theme browser.
 
 #if os(iOS)
 import SwiftUI
@@ -114,119 +115,24 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if controller.isUpdateAvailable && !controller.updateBannerDismissed,
-                           let release = controller.latestReleaseInfo {
-                            updateNotificationBanner(release: release)
-                        }
-                        heroCard
-                        streamAlerts
-
-                        SectionHeader(title: "仪表主题") {
-                            Button {
-                                showThemeGallery = true
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(controller.selectedTheme.displayName)
-                                        .font(.footnote.weight(.semibold))
-                                        .foregroundStyle(DS.accentText)
-                                    Text("· 画廊")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(DS.textSecondary)
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundStyle(DS.textTertiary)
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(DS.surface)
-                                .clipShape(Capsule())
-                                .overlay(Capsule().stroke(DS.border, lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        ThemeStrip(selected: controller.selectedTheme, favorites: controller.favoriteThemes) { controller.selectedTheme = $0 }
-
-                        liveTelemetrySection
-
-                        SectionHeader(title: "车辆与导航")
-                        GroupCard {
-                            navigationRow
-                            if controller.dashboardModel.brand != .zeeho {
-                                RowDivider()
-                                bleRow
-                            }
-                            if controller.externalControllerConfig.enabled {
-                                RowDivider()
-                                externalControllerRow
-                            }
-                            RowDivider()
-                            batteryRow
-                        }
-
-                        SectionHeader(title: "工具")
-                        GroupCard {
-                            SwitchRow(
-                                title: "模拟骑行",
-                                subtitle: controller.isDemoMode ? "正在用模拟数据驱动仪表，上车前请关闭" : "在家预览主题动态效果时开启",
-                                icon: "gauge.with.dots.needle.67percent",
-                                tint: DS.purple,
-                                accent: DS.purple,
-                                isOn: $controller.isDemoMode
-                            )
-                            if controller.isDemoMode {
-                                RowDivider()
-                                SwitchRow(
-                                    title: "模拟胎压胎温",
-                                    subtitle: "预览仪表优先显示的 F / R 前后轮胎压与胎温组件",
-                                    icon: "tirepressure",
-                                    tint: DS.accent,
-                                    accent: DS.accent,
-                                    isOn: $controller.demoTirePressureEnabled
-                                )
-                            }
-                            RowDivider()
-                            webPreviewRows
-                            RowDivider()
-                            ListRow(
-                                title: "清零 App 行程统计",
-                                subtitle: "重置本机行程里程、极速与功率峰值",
-                                icon: "arrow.counterclockwise",
-                                tint: DS.amber,
-                                action: { confirmResetTrip = true }
-                            )
-                            RowDivider()
-                            logsRows
-                        }
-
-                        Text("NinebotDash v\(controller.currentAppShortVersion)　开源免费，谨防倒卖")
-                            .font(.caption)
-                            .foregroundStyle(DS.textTertiary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 8)
-                            .padding(.bottom, 4)
+                Group {
+                    if showThemeGallery {
+                        ThemeGalleryView(controller: controller) { showThemeGallery = false }
+                    } else {
+                        homeScroll.safeAreaInset(edge: .bottom, spacing: 0) { streamActionBar }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
-                    .padding(.bottom, 12)
                 }
-                .scrollIndicators(.hidden)
-                .background(
-                    GeometryReader { geo in
-                        Color.clear
-                            .onAppear { homeViewportHeight = geo.size.height }
-                            .onChange(of: geo.size.height) { homeViewportHeight = $0 }
-                    }
-                )
                 .background(DS.bg.ignoresSafeArea())
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    streamActionBar
-                }
                 .navigationTitle("NinebotDash")
-                .navigationBarTitleDisplayMode(.large)
+                .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(DS.bg, for: .navigationBar)
                 .toolbar {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        HStack(spacing: 14) {
+                            sectionButton("仪表", gallery: false)
+                            sectionButton("主题", gallery: true)
+                        }
+                    }
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button {
                             showSettings = true
@@ -267,9 +173,7 @@ struct ContentView: View {
                 .sheet(isPresented: $showNavigationSheet) {
                     NavigationSheetView(controller: controller)
                 }
-                .sheet(isPresented: $showThemeGallery) {
-                    ThemeGalleryView(controller: controller)
-                }
+
                 .sheet(item: $exportedShareItem) { item in
                     ActivityShareSheet(items: [item.url]) {
                         exportedShareItem = nil
@@ -297,6 +201,105 @@ struct ContentView: View {
                 showBLESettings = false
             }
         }
+    }
+
+    private var homeScroll: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if controller.isUpdateAvailable && !controller.updateBannerDismissed,
+                   let release = controller.latestReleaseInfo {
+                    updateNotificationBanner(release: release)
+                }
+                heroCard
+                streamAlerts
+
+                liveTelemetrySection
+
+                SectionHeader(title: "车辆与导航")
+                GroupCard {
+                    navigationRow
+                    if controller.dashboardModel.brand != .zeeho {
+                        RowDivider()
+                        bleRow
+                    }
+                    if controller.externalControllerConfig.enabled {
+                        RowDivider()
+                        externalControllerRow
+                    }
+                    RowDivider()
+                    batteryRow
+                }
+
+                SectionHeader(title: "工具")
+                GroupCard {
+                    SwitchRow(
+                        title: "模拟数据投屏",
+                        subtitle: controller.isDemoMode ? "正在用模拟数据驱动仪表，上车前请关闭" : "使用模拟数据驱动仪表与投屏",
+                        icon: "gauge.with.dots.needle.67percent",
+                        tint: DS.purple,
+                        accent: DS.purple,
+                        isOn: $controller.isDemoMode
+                    )
+                    if controller.isDemoMode {
+                        RowDivider()
+                        SwitchRow(
+                            title: "模拟胎压胎温",
+                            subtitle: "预览仪表优先显示的 F / R 前后轮胎压与胎温组件",
+                            icon: "tirepressure",
+                            tint: DS.accent,
+                            accent: DS.accent,
+                            isOn: $controller.demoTirePressureEnabled
+                        )
+                    }
+                    RowDivider()
+                    webPreviewRows
+                    RowDivider()
+                    ListRow(
+                        title: "清零 App 行程统计",
+                        subtitle: "重置本机行程里程、极速与功率峰值",
+                        icon: "arrow.counterclockwise",
+                        tint: DS.amber,
+                        action: { confirmResetTrip = true }
+                    )
+                    RowDivider()
+                    logsRows
+                }
+
+                Text("NinebotDash v\(controller.currentAppShortVersion)　开源免费，谨防倒卖")
+                    .font(.caption)
+                    .foregroundStyle(DS.textTertiary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 12)
+        }
+        .scrollIndicators(.hidden)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { homeViewportHeight = geo.size.height }
+                    .onChange(of: geo.size.height) { homeViewportHeight = $0 }
+            }
+        )
+    }
+
+    private func sectionButton(_ title: String, gallery: Bool) -> some View {
+        let selected = showThemeGallery == gallery
+        return Button { showThemeGallery = gallery } label: {
+            Text(title)
+                .font(.headline.weight(selected ? .bold : .regular))
+                .foregroundStyle(selected ? DS.accentText : DS.textSecondary)
+                .padding(.vertical, 8)
+                .overlay(alignment: .bottom) {
+                    if selected { Capsule().fill(DS.accentText).frame(width: 20, height: 2) }
+                }
+        }
+        .accessibilityIdentifier(gallery ? "dash.themeGallery" : "dash.instruments")
+        .accessibilityValue(gallery ? controller.selectedTheme.displayName : "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func presentAfterSettings(_ action: @escaping () -> Void) {
@@ -381,6 +384,27 @@ struct ContentView: View {
         CGFloat(controller.dashboardModel.width) / CGFloat(max(1, controller.dashboardModel.height))
     }
 
+    private var favoriteThemeMenu: some View {
+        Menu {
+            ForEach(ThemeFavorites.ordered(controller.favoriteThemes)) { theme in
+                Button {
+                    controller.selectedTheme = theme
+                } label: {
+                    if theme == controller.selectedTheme {
+                        Label(theme.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(theme.displayName)
+                    }
+                }
+            }
+        } label: {
+            Label("收藏", systemImage: "star.fill")
+                .font(.subheadline.weight(.medium))
+        }
+        .accessibilityLabel("切换收藏主题")
+        .accessibilityIdentifier("dash.favoriteThemes")
+    }
+
     private var heroCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             ZStack(alignment: .top) {
@@ -397,8 +421,7 @@ struct ContentView: View {
                 .padding(8)
             }
             .environment(\.colorScheme, .dark) // The preview badges sit on a dark scrim over the instrument image.
-            // Cap the preview height on wide / short windows so the theme strip below stays
-            // visible on the same screen (Issue #20).
+            // Keep the instruments below the preview visible on short windows.
             .frame(maxWidth: homeViewportHeight > 0 ? max(200, homeViewportHeight * 0.36 * previewAspectRatio) : .infinity)
             .frame(maxWidth: .infinity)
 
@@ -416,6 +439,9 @@ struct ContentView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
+                if !controller.favoriteThemes.isEmpty {
+                    favoriteThemeMenu
+                }
             }
             .padding(.horizontal, 6)
             .padding(.top, 12)
@@ -1363,105 +1389,9 @@ private struct AlertCard: View {
     }
 }
 
-// MARK: - Theme strip
-
-private struct ThemeStrip: View {
-    let selected: DashboardTheme
-    let favorites: Set<DashboardTheme>
-    let onSelect: (DashboardTheme) -> Void
-
-    var body: some View {
-        // Starred themes are pinned to the front; numbering keeps the catalogue position.
-        let catalogue = DashboardTheme.allCases
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(ThemeFavorites.pinnedFirst(favorites)) { theme in
-                        ThemeCard(
-                            index: (catalogue.firstIndex(of: theme) ?? 0) + 1,
-                            theme: theme,
-                            isSelected: theme == selected,
-                            isFavorite: favorites.contains(theme)
-                        ) {
-                            withAnimation(.easeInOut(duration: 0.18)) { onSelect(theme) }
-                        }
-                        .id(theme)
-                    }
-                }
-                .padding(.vertical, 1)
-                .padding(.horizontal, 16)
-            }
-            .padding(.horizontal, -16)
-            .onAppear {
-                proxy.scrollTo(selected, anchor: .center)
-            }
-        }
-    }
-}
-
-private struct ThemeCard: View {
-    let index: Int
-    let theme: DashboardTheme
-    let isSelected: Bool
-    let isFavorite: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 4) {
-                    if theme.isCommunity {
-                        Text("社区")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(DS.purple)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(DS.purple.opacity(0.16))
-                            .clipShape(Capsule())
-                    } else {
-                        Text(String(format: "%02d", index))
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(isSelected ? DS.accentText : DS.textTertiary)
-                    }
-                    if isFavorite {
-                        Image(systemName: "star.fill")
-                            .font(.caption2)
-                            .foregroundStyle(DS.amber)
-                            .accessibilityLabel("已收藏")
-                    }
-                    Spacer()
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(DS.accent)
-                        .opacity(isSelected ? 1 : 0)
-                }
-                Text(theme.displayName)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isSelected ? DS.accentText : DS.textPrimary)
-                    .lineLimit(1)
-                Text(theme.shortTag)
-                    .font(.caption)
-                    .foregroundStyle(DS.textSecondary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 11)
-            .frame(width: 132, alignment: .leading)
-            .background(isSelected ? DS.accent.opacity(0.10) : DS.surface)
-            .clipShape(RoundedRectangle(cornerRadius: DS.innerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: DS.innerRadius, style: .continuous)
-                    .stroke(isSelected ? DS.accent : DS.border, lineWidth: isSelected ? 1.5 : 1)
-            )
-        }
-        .buttonStyle(PressableButtonStyle())
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
 // MARK: - Preview canvas
 
-private struct LiveDashboardPreviewCanvas: View {
+struct LiveDashboardPreviewCanvas: View {
     @ObservedObject var store: DashboardPreviewStore
     var aspectRatio: CGFloat = 848.0 / 480.0
 
@@ -1585,7 +1515,7 @@ private struct WelcomeNoticeOverlay: View {
                         }
                     }
 
-                    Text("模拟骑行默认关闭，如需在家预览仪表效果，可在首页「工具」中开启。")
+                    Text("在「主题」页打开「模拟骑行」即可试览动效；需要投屏演示时，可在仪表页的「工具」中开启「模拟数据投屏」。")
                         .font(.caption)
                         .foregroundStyle(DS.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)

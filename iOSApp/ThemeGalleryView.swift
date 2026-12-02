@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Fancy (zyfzsi) <https://github.com/zyfzsi/NinebotDash>
 // SPDX-License-Identifier: GPL-3.0-only
 // Licensed under the GNU General Public License v3.0 with additional terms under Section 7 (see NOTICE).
+// Modified by cixiangtao on 2026-12-02 for the iOS theme browser.
 
 #if os(iOS)
 import CoreGraphics
@@ -148,56 +149,81 @@ private enum GalleryPreviewScreen: String, CaseIterable, Identifiable {
     }
 }
 
-private final class ThemeGalleryPreviewEngine: ObservableObject {
-    @Published var previewImage: CGImage?
-    private let queue = DispatchQueue(label: "NinebotDash.themeGalleryPreview", qos: .userInitiated)
-    private let renderer = DashboardRenderer()
-    private var requestID: UInt64 = 0
+private enum GalleryStyle: String, CaseIterable {
+    case all = "全部风格"
+    case pixel = "像素"
+    case mechanical = "机械"
+    case minimal = "极简"
+    case navigation = "导航"
+    case racing = "竞速"
+    case other = "其他"
 
-    func render(
-        theme: DashboardTheme,
-        scenario: GalleryPreviewScenario,
-        screen: GalleryPreviewScreen,
-        keepoutGuides: Bool
-    ) {
-        requestID &+= 1
-        let currentID = requestID
-        let snapshot = scenario.makeSnapshot()
-        let profile = screen.profile
-
-        queue.async { [weak self] in
-            guard let self else { return }
-            guard let pb = self.renderer.renderPixelBuffer(
-                snapshot: snapshot,
-                theme: theme,
-                screenProfile: profile,
-                drawKeepoutGuides: keepoutGuides
-            ),
-                  let cg = self.renderer.makeCGImage(from: pb) else {
-                return
-            }
-            DispatchQueue.main.async {
-                guard self.requestID == currentID else { return }
-                self.previewImage = cg
-            }
+    static func style(of theme: DashboardTheme) -> Self {
+        // Registered themes without a curated style remain browsable under Other.
+        switch theme.rawValue {
+        case "coinop", "pocketarcade": return .pixel
+        case "cockpit", "apex", "motosport": return .mechanical
+        case "daylight", "lightdots", "moon": return .minimal
+        case "navhud": return .navigation
+        case "cyber", "track", "hyper", "blade", "kinetik", "warp": return .racing
+        default: return .other
         }
     }
 }
 
-/// Full-screen-style theme gallery (Issue #20).
-///
-/// - The live preview is pinned and never scrolls away, so the user can browse the list and
-///   watch the preview at the same time; only the theme list scrolls.
-/// - Interactive swipe-to-dismiss is disabled so a fast fling through the list can't close the page.
-/// - Swipe left / right on the preview (or tap the arrows) to step through themes; tap the preview
-///   to open it full-size.
-/// - Wide windows (iPad, landscape) switch to a side-by-side layout.
+private actor GalleryRenderer {
+    private lazy var renderer = DashboardRenderer()
+
+    func frame(for theme: DashboardTheme, snapshot: TelemetrySnapshot, screen: DashScreenProfile, guides: Bool = false) -> CGImage? {
+        guard let buffer = renderer.renderPixelBuffer(snapshot: snapshot, theme: theme, screenProfile: screen, drawKeepoutGuides: guides) else { return nil }
+        return renderer.makeCGImage(from: buffer)
+    }
+}
+
+/// Render each visible thumbnail once per cache lifetime, independently of the animated preview.
+private actor GalleryThumbnails {
+    static let shared = GalleryThumbnails()
+    private let cache = NSCache<NSString, CGImage>()
+    private let renderer = DashboardRenderer()
+
+    init() { cache.totalCostLimit = 10 * 1024 * 1024 }
+
+    func image(for theme: DashboardTheme) -> CGImage? {
+        let key = theme.rawValue as NSString
+        if let image = cache.object(forKey: key) { return image }
+        guard !Task.isCancelled,
+              let buffer = renderer.renderPixelBuffer(snapshot: GalleryPreviewScenario.blePower.makeSnapshot(), theme: theme),
+              let image = renderer.makeCGImage(from: buffer),
+              let context = CGContext(data: nil, width: 424, height: 240, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 424, height: 240))
+        guard let thumbnail = context.makeImage() else { return nil }
+        cache.setObject(thumbnail, forKey: key, cost: thumbnail.bytesPerRow * thumbnail.height)
+        return thumbnail
+    }
+}
+
+private struct GalleryFrameRequest: Equatable {
+    let theme: DashboardTheme
+    let scenario: GalleryPreviewScenario
+    let screen: GalleryPreviewScreen
+    let guides: Bool
+    let simulate: Bool
+    let active: Bool
+}
+
 struct ThemeGalleryView: View {
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    let onApply: () -> Void
     @Environment(\.openURL) private var openURL
     @ObservedObject var controller: DashboardController
 
-    @StateObject private var previewEngine = ThemeGalleryPreviewEngine()
+    @State private var renderer = GalleryRenderer()
+    @State private var previewStore = DashboardPreviewStore()
+    @State private var simulateRide = false
+    @State private var selectedStyle: GalleryStyle = .all
+    @State private var detailTheme: DashboardTheme?
     @State private var inspectedTheme: DashboardTheme
     @State private var selectedCategory: GalleryCategory = .all
     @State private var previewScenario: GalleryPreviewScenario = .blePower
@@ -205,7 +231,8 @@ struct ThemeGalleryView: View {
     @State private var showKeepoutGuides: Bool = false
     @State private var isZoomed: Bool = false
 
-    init(controller: DashboardController) {
+    init(controller: DashboardController, onApply: @escaping () -> Void) {
+        self.onApply = onApply
         self.controller = controller
         _inspectedTheme = State(initialValue: controller.selectedTheme)
         _previewScreen = State(initialValue: GalleryPreviewScreen.from(model: controller.dashboardModel))
@@ -221,7 +248,7 @@ struct ThemeGalleryView: View {
     }
 
     private var filteredThemes: [DashboardTheme] {
-        themes(for: selectedCategory)
+        themes(for: selectedCategory).filter { selectedStyle == .all || GalleryStyle.style(of: $0) == selectedStyle }
     }
 
     private var inspectedIndex: Int? {
@@ -273,62 +300,24 @@ struct ThemeGalleryView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            GeometryReader { geo in
-                let isWide = geo.size.width >= 600 && geo.size.width > geo.size.height
-                Group {
-                    if isWide {
-                        HStack(alignment: .top, spacing: 16) {
-                            ScrollView {
-                                previewStage(maxPreviewHeight: geo.size.height * 0.58)
-                                    .padding(.bottom, 8)
-                            }
-                            .scrollIndicators(.hidden)
-                            .frame(maxWidth: .infinity)
-
-                            VStack(spacing: 8) {
-                                categoryFilterBar
-                                themeList(horizontalPadding: 0)
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .padding(.horizontal, 16)
-                    } else {
-                        VStack(spacing: 10) {
-                            // Cap the preview so the list always keeps a usable share of the screen.
-                            previewStage(maxPreviewHeight: geo.size.height * 0.30)
-                                .padding(.horizontal, 16)
-                            categoryFilterBar
-                                .padding(.horizontal, 16)
-                            themeList(horizontalPadding: 16)
-                        }
-                    }
-                }
-                .padding(.top, 8)
-            }
-            .background(DS.bg.ignoresSafeArea())
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                bottomApplyBar
-            }
-            .navigationTitle("仪表主题画廊")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(DS.bg, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("关闭") { dismiss() }
-                        .fontWeight(.semibold)
-                }
-            }
-            .onAppear {
-                triggerPreviewRender()
-            }
-            .onChange(of: inspectedTheme) { _ in triggerPreviewRender() }
-            .onChange(of: previewScenario) { _ in triggerPreviewRender() }
-            .onChange(of: previewScreen) { _ in triggerPreviewRender() }
-            .onChange(of: showKeepoutGuides) { _ in triggerPreviewRender() }
+        VStack(spacing: 0) {
+            galleryContent
+            if !filteredThemes.isEmpty { bottomApplyBar }
         }
-        .tint(DS.accent)
-        .interactiveDismissDisabled()
+        .background(DS.bg.ignoresSafeArea())
+        .task(id: frameRequest) { await updatePreview(frameRequest) }
+        .sheet(item: $detailTheme) { theme in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(theme.displayName).font(.title2.bold())
+                    themeDetail(for: theme)
+                }
+                .padding()
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .accessibilityHidden(isZoomed)
         .overlay {
             if isZoomed {
                 zoomOverlay
@@ -338,13 +327,71 @@ struct ThemeGalleryView: View {
         .animation(.easeInOut(duration: 0.18), value: isZoomed)
     }
 
-    private func triggerPreviewRender() {
-        previewEngine.render(
-            theme: inspectedTheme,
-            scenario: previewScenario,
-            screen: previewScreen,
-            keepoutGuides: showKeepoutGuides
-        )
+    private var galleryContent: some View {
+        GeometryReader { geo in
+            let isWide = geo.size.width >= 600 && geo.size.width > geo.size.height
+            Group {
+                if isWide {
+                    HStack(alignment: .top, spacing: 16) {
+                        ScrollView {
+                            previewStage(maxPreviewHeight: geo.size.height * 0.58)
+                                .padding(.bottom, 8)
+                        }
+                        .scrollIndicators(.hidden)
+                        .frame(maxWidth: .infinity)
+
+                        VStack(spacing: 8) {
+                            categoryFilterBar
+                            themeList(horizontalPadding: 0)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .padding(.horizontal, 16)
+                } else {
+                    VStack(spacing: 10) {
+                        // Cap the preview so the list always keeps a usable share of the screen.
+                        previewStage(maxPreviewHeight: geo.size.height * 0.30)
+                            .padding(.horizontal, 16)
+                        categoryFilterBar
+                            .padding(.horizontal, 16)
+                        themeList(horizontalPadding: 16)
+                    }
+                }
+            }
+            .padding(.top, 8)
+        }
+    }
+
+    private var frameRequest: GalleryFrameRequest {
+        GalleryFrameRequest(theme: inspectedTheme, scenario: previewScenario, screen: previewScreen,
+                            guides: showKeepoutGuides, simulate: simulateRide, active: scenePhase == .active && detailTheme == nil && !filteredThemes.isEmpty)
+    }
+
+    @MainActor
+    private func updatePreview(_ request: GalleryFrameRequest) async {
+        guard request.active else { return }
+        let simulator = DemoRideSimulator()
+        var lastFrame = ProcessInfo.processInfo.systemUptime
+        repeat {
+            var sample = request.scenario.makeSnapshot()
+            if request.simulate {
+                let now = ProcessInfo.processInfo.systemUptime
+                let ride = simulator.advance(dt: now - lastFrame, dashboardConnected: true, includeNavigation: request.scenario == .navigation)
+                lastFrame = now
+                sample.speedKmh = ride.speedKmh
+                sample.longitudinalG = ride.longitudinalG
+                sample.speedHistory = ride.speedHistory
+                sample.tripDistanceKm = ride.tripDistanceKm
+                sample.tripDurationSec = ride.tripDurationSec
+                sample.vehiclePowerWatts = request.scenario == .gpsOnly ? nil : ride.vehiclePowerWatts
+                sample.navigation = ride.navigation
+            }
+            let frame = await renderer.frame(for: request.theme, snapshot: sample, screen: request.screen.profile, guides: request.guides)
+            guard !Task.isCancelled else { return }
+            previewStore.image = frame
+            guard request.simulate else { return }
+            do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
+        } while !Task.isCancelled
     }
 
     private var themeSwipeGesture: some Gesture {
@@ -359,7 +406,12 @@ struct ThemeGalleryView: View {
 
     // MARK: - Pinned Preview Stage
 
+    @ViewBuilder
     private func previewStage(maxPreviewHeight: CGFloat) -> some View {
+        if !filteredThemes.isEmpty { previewControls(maxPreviewHeight: maxPreviewHeight) }
+    }
+
+    private func previewControls(maxPreviewHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             previewCanvas
                 // Limit width so height never exceeds the cap, then centre it.
@@ -368,10 +420,16 @@ struct ThemeGalleryView: View {
                 .frame(maxWidth: .infinity)
 
             HStack(spacing: 6) {
-                Text(inspectedTheme.displayName)
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(DS.textPrimary)
-                    .lineLimit(1)
+                Button { detailTheme = inspectedTheme } label: {
+                    HStack(spacing: 4) {
+                        Text(inspectedTheme.displayName)
+                        Image(systemName: "info.circle").font(.caption)
+                    }
+                }
+                .font(.headline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .lineLimit(1)
+                .accessibilityLabel("主题详情：" + inspectedTheme.displayName)
                 GalleryBadge(
                     text: inspectedTheme.tier.shortBadge,
                     color: inspectedTheme.isCommunity ? DS.purple : DS.accentText
@@ -380,15 +438,17 @@ struct ThemeGalleryView: View {
                     GalleryBadge(text: "使用中", color: DS.green)
                 }
                 Spacer(minLength: 4)
-                GalleryFavoriteButton(
-                    isFavorite: controller.favoriteThemes.contains(inspectedTheme),
-                    themeName: inspectedTheme.displayName
-                ) {
-                    toggleFavorite(inspectedTheme)
+                Button { simulateRide.toggle() } label: {
+                    Label("模拟骑行", systemImage: simulateRide ? "pause.fill" : "play.fill")
+                        .font(.caption.weight(.medium))
                 }
-                Text(positionLabel)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(DS.textTertiary)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .fixedSize(horizontal: true, vertical: false)
+                .tint(simulateRide ? DS.accentText : DS.textSecondary)
+                .accessibilityAddTraits(simulateRide ? .isSelected : [])
+                .accessibilityHint("只在主题预览中使用模拟数据")
+                .accessibilityIdentifier("dash.gallery.simulate")
             }
 
             HStack(spacing: 8) {
@@ -403,18 +463,7 @@ struct ThemeGalleryView: View {
     }
 
     private var previewCanvas: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: DS.innerRadius, style: .continuous)
-                .fill(Color.black)
-            if let cg = previewEngine.previewImage {
-                Image(decorative: cg, scale: 1.0)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: DS.innerRadius, style: .continuous))
-            } else {
-                ProgressView().tint(DS.accent)
-            }
-        }
+        LiveDashboardPreviewCanvas(store: previewStore, aspectRatio: previewAspectRatio)
         .aspectRatio(previewAspectRatio, contentMode: .fit)
         .contentShape(Rectangle())
         .onTapGesture { isZoomed = true }
@@ -422,6 +471,9 @@ struct ThemeGalleryView: View {
         .overlay(alignment: .topLeading) {
             if !isInspectedCompatibleWithPreviewScreen {
                 GalleryOverlayChip(text: "未声明适配此屏", dotColor: DS.amber)
+                    .padding(8)
+            } else if !positionLabel.isEmpty {
+                GalleryOverlayChip(text: positionLabel, dotColor: DS.textTertiary)
                     .padding(8)
             }
         }
@@ -436,6 +488,13 @@ struct ThemeGalleryView: View {
             }
             .buttonStyle(.plain)
             .padding(8)
+        }
+        .overlay(alignment: .bottomLeading) {
+            GalleryFavoriteButton(isFavorite: controller.favoriteThemes.contains(inspectedTheme), themeName: inspectedTheme.displayName) {
+                toggleFavorite(inspectedTheme)
+            }
+            .background(.regularMaterial, in: Circle())
+            .padding(6)
         }
         .overlay(alignment: .bottomTrailing) {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -508,13 +567,10 @@ struct ThemeGalleryView: View {
         ZStack {
             Color.black.opacity(0.95)
                 .ignoresSafeArea()
-            if let cg = previewEngine.previewImage {
-                Image(decorative: cg, scale: 1.0)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 48)
-            }
+            LiveDashboardPreviewCanvas(store: previewStore, aspectRatio: previewAspectRatio)
+                .aspectRatio(previewAspectRatio, contentMode: .fit)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 48)
             VStack {
                 HStack(spacing: 8) {
                     Text(inspectedTheme.displayName)
@@ -550,31 +606,32 @@ struct ThemeGalleryView: View {
     private func themeList(horizontalPadding: CGFloat) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 8) {
+                VStack(spacing: 8) {
                     if filteredThemes.isEmpty {
-                        if selectedCategory == .favorites {
+                        if selectedCategory == .favorites && controller.favoriteThemes.isEmpty {
                             favoritesEmptyStateCard
-                        } else {
+                        } else if themes(for: selectedCategory).isEmpty {
                             communityEmptyStateCard
+                        } else {
+                            Button("暂无此风格 · 显示全部风格") { selectFilter(category: selectedCategory, style: .all) }
+                                .padding()
                         }
                     } else {
-                        ForEach(filteredThemes) { theme in
-                            GalleryThemeRowCard(
-                                theme: theme,
-                                isInspected: theme == inspectedTheme,
-                                isActive: theme == controller.selectedTheme,
-                                isFavorite: controller.favoriteThemes.contains(theme),
-                                currentModel: controller.dashboardModel,
-                                onTap: {
-                                    withAnimation(.easeInOut(duration: 0.16)) {
-                                        inspectedTheme = theme
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 144), spacing: 8)], spacing: 8) {
+                            ForEach(filteredThemes) { theme in
+                                GalleryThemeCard(theme: theme, inspected: theme == inspectedTheme, active: theme == controller.selectedTheme) {
+                                    inspectedTheme = theme
+                                }
+                                .overlay(alignment: .topTrailing) {
+                                    GalleryFavoriteButton(isFavorite: controller.favoriteThemes.contains(theme), themeName: theme.displayName) {
+                                        toggleFavorite(theme)
                                     }
-                                },
-                                onToggleFavorite: { toggleFavorite(theme) }
-                            ) {
-                                themeDetail(for: theme)
+                                    .background(.regularMaterial, in: Circle())
+                                    .padding(5)
+                                    .accessibilityIdentifier("gallery.star." + theme.rawValue)
+                                }
+                                .id(theme)
                             }
-                            .id(theme)
                         }
                     }
                 }
@@ -709,19 +766,35 @@ struct ThemeGalleryView: View {
     // MARK: - Category Filter
 
     private var categoryFilterBar: some View {
-        GallerySegmentedBar(
-            options: GalleryCategory.allCases.map { ($0, "\($0.title) (\(themes(for: $0).count))") },
-            selected: selectedCategory,
-            onSelect: { cat in
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    selectedCategory = cat
-                    let list = themes(for: cat)
-                    if let first = list.first, !list.contains(inspectedTheme) {
-                        inspectedTheme = first
+        VStack(alignment: .leading, spacing: 6) {
+            GallerySegmentedBar(
+                options: GalleryCategory.allCases.map { ($0, "\($0.title) (\(themes(for: $0).count))") },
+                selected: selectedCategory,
+                onSelect: { selectFilter(category: $0, style: selectedStyle) }
+            )
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(GalleryStyle.allCases.filter { style in
+                        style == .all || DashboardTheme.allCases.contains { GalleryStyle.style(of: $0) == style }
+                    }, id: \.self) { style in
+                        Button(style.rawValue) { selectFilter(category: selectedCategory, style: style) }
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .foregroundStyle(style == selectedStyle ? DS.accentText : DS.textSecondary)
+                            .background(style == selectedStyle ? DS.accentText.opacity(0.12) : DS.surface, in: Capsule())
+                            .accessibilityAddTraits(style == selectedStyle ? .isSelected : [])
                     }
                 }
             }
-        )
+        }
+    }
+
+    private func selectFilter(category: GalleryCategory, style: GalleryStyle) {
+        selectedCategory = category
+        selectedStyle = style
+        if let first = filteredThemes.first, !filteredThemes.contains(inspectedTheme) {
+            inspectedTheme = first
+        }
     }
 
     private var favoritesEmptyStateCard: some View {
@@ -734,7 +807,7 @@ struct ThemeGalleryView: View {
                     .font(.headline)
                     .foregroundStyle(DS.textPrimary)
             }
-            Text("在「全部」里点主题卡片右侧的 ☆ 即可收藏。收藏的主题会集中显示在这里，并在首页主题栏置顶，方便快速切换。")
+            Text("在「全部」里点主题卡片右侧的 ☆ 即可收藏。收藏的主题会集中显示在这里，并出现在仪表页的收藏菜单，方便快速切换。")
                 .font(.footnote)
                 .foregroundStyle(DS.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -799,7 +872,7 @@ struct ThemeGalleryView: View {
             if !isAlreadyActive {
                 controller.selectedTheme = inspectedTheme
             }
-            dismiss()
+            onApply()
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: isAlreadyActive ? "checkmark.circle.fill" : "paintbrush.fill")
@@ -826,87 +899,46 @@ struct ThemeGalleryView: View {
 
 // MARK: - Gallery Subviews
 
-private struct GalleryThemeRowCard<Detail: View>: View {
+private struct GalleryThemeCard: View {
     let theme: DashboardTheme
-    let isInspected: Bool
-    let isActive: Bool
-    let isFavorite: Bool
-    let currentModel: NinebotDashboardModel
+    let inspected: Bool
+    let active: Bool
     let onTap: () -> Void
-    let onToggleFavorite: () -> Void
-    @ViewBuilder let detail: () -> Detail
+    @State private var image: CGImage?
 
     var body: some View {
-        let compatible = theme.compatibility.supports(model: currentModel)
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 0) {
-                Button(action: onTap) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 6) {
-                            Text(theme.displayName)
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(isInspected ? DS.accentText : DS.textPrimary)
-                                .lineLimit(1)
-                            GalleryBadge(
-                                text: theme.tier.shortBadge,
-                                color: theme.isCommunity ? DS.purple : DS.accentText
-                            )
-                            if theme.isLightAppearance {
-                                GalleryBadge(text: "浅色", color: DS.amber)
-                            }
-                            if theme.isContinuousDynamic {
-                                GalleryBadge(text: "动态", color: DS.purple)
-                            }
-                            Spacer(minLength: 4)
-                            if isActive {
-                                Label("使用中", systemImage: "checkmark.circle.fill")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(DS.green)
-                            } else if isInspected {
-                                Text("预览中")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(DS.accentText)
-                            }
-                        }
-
-                        HStack(spacing: 8) {
-                            Text(theme.shortTag)
-                                .font(.caption)
-                                .foregroundStyle(DS.textSecondary)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            Text(theme.compatibility.compactScreensSummary)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(compatible ? DS.textTertiary : DS.amber)
-                                .lineLimit(1)
-                        }
+        Button(action: onTap) {
+            VStack(alignment: .leading, spacing: 5) {
+                Color.black.aspectRatio(848.0 / 480, contentMode: .fit)
+                    .overlay {
+                        if let image { Image(decorative: image, scale: 1).resizable().scaledToFit() }
                     }
-                    .padding(.leading, 14)
-                    .padding(.trailing, 4)
-                    .padding(.vertical, 11)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                HStack(spacing: 4) {
+                    Text(theme.displayName).font(.subheadline.bold())
+                    Spacer(minLength: 0)
+                    if active || inspected {
+                        Text(active ? "使用中" : "预览中").font(.caption2).foregroundStyle(DS.accentText)
+                    }
                 }
-                .buttonStyle(.plain)
-
-                GalleryFavoriteButton(isFavorite: isFavorite, themeName: theme.displayName, action: onToggleFavorite)
-                    .padding(.top, 4)
-                    .padding(.trailing, 6)
+                Text(GalleryStyle.style(of: theme).rawValue + " · " + theme.author)
+                    .font(.caption2).foregroundStyle(DS.textSecondary)
             }
-
-            // Details expand inline under the card being previewed.
-            if isInspected {
-                detail()
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 12)
+            .padding(7).frame(maxWidth: .infinity, alignment: .leading)
+            .background(DS.surface, in: RoundedRectangle(cornerRadius: DS.innerRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: DS.innerRadius)
+                    .strokeBorder(inspected ? DS.accentText : DS.border, lineWidth: inspected ? 2 : 1)
             }
+            .contentShape(Rectangle())
         }
-        .background(isInspected ? DS.accent.opacity(0.09) : DS.surface)
-        .clipShape(RoundedRectangle(cornerRadius: DS.innerRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DS.innerRadius, style: .continuous)
-                .stroke(isInspected ? DS.accent : DS.border, lineWidth: isInspected ? 1.5 : 1)
-        )
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(inspected ? .isSelected : [])
+        .accessibilityIdentifier("dash.gallery.theme." + theme.rawValue)
+        .task(id: theme) {
+            let thumbnail = await GalleryThumbnails.shared.image(for: theme)
+            if !Task.isCancelled { image = thumbnail }
+        }
     }
 }
 
